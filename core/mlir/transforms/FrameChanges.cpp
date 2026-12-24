@@ -35,11 +35,12 @@
 // no phase, a phase shift in a loop whose iterations do not play its tone is
 // at the start of each iteration, or, where it depends on readouts, once they
 // are in: it does the same whenever it is made. So is a change nothing places
-// (a loop carries its tone through a branch or its line through a sync, and
-// no readout or pulse places it), a change in a loop whose rounds open
-// segments (each round past the first is in a segment of its own), and a
-// change spacing for an update bus holds back. A change takes no time: no
-// drive, readout, loop or program starts, ends or lasts otherwise for it.
+// (a loop carries its tone through a branch or its line through a sync whose
+// meeting is not known, and no readout or pulse places it), a change in a
+// loop whose rounds open segments (each round past the first is in a segment
+// of its own), and a change spacing for an update bus holds back. A change
+// takes no time: no drive, readout, loop or program starts, ends or lasts
+// otherwise for it.
 //
 // Where the program's timing can move while it runs (a wait whose length is
 // an answer of a classical call, an answer waited for as long as it takes),
@@ -3751,7 +3752,8 @@ private:
   /// is free where the sync met last, before: in the rounds written out,
   /// no later than where it meets in this round where the rounds of the
   /// loops inside take no longer than a round outside (syncedBefore).
-  using SyncedLoops = llvm::SmallVector<std::pair<mlir::scf::ForOp, unsigned>, 2>;
+  using SyncedLoops =
+      llvm::SmallVector<std::pair<mlir::scf::ForOp, unsigned>, 2>;
   static SyncedLoops syncedOnly(pulse::SyncOp sync, unsigned at) {
     SyncedLoops loops;
     mlir::Value line = sync->getOperand(at);
@@ -3770,8 +3772,8 @@ private:
       // The innermost loop must take the line straight to the sync; an
       // outer one, straight into the loop inside it.
       if (inside != sync.getOperation() &&
-          mlir::cast<mlir::scf::ForOp>(inside).getInitArgs()[loops.back().second] !=
-              line)
+          mlir::cast<mlir::scf::ForOp>(inside)
+                  .getInitArgs()[loops.back().second] != line)
         break;
       loops.emplace_back(loop, index);
       line = loop.getInitArgs()[index];
@@ -3927,8 +3929,9 @@ private:
     for (const Carried &line : carried) {
       if (!holds)
         break;
-      holds = leftNoLater(loop.getBody()->getTerminator()->getOperand(line.index),
-                          next, rounds, outcomes.delayOf(line.line));
+      holds =
+          leftNoLater(loop.getBody()->getTerminator()->getOperand(line.index),
+                      next, rounds, outcomes.delayOf(line.line));
     }
     journal = outer;
     if (holds) {
@@ -4116,8 +4119,7 @@ private:
         if (!latest || time->base > latest->base)
           latest = std::move(time);
       }
-      if (!synced.empty() &&
-          (!latest || !syncedBefore(def, *latest, synced)))
+      if (!synced.empty() && (!latest || !syncedBefore(def, *latest, synced)))
         return std::nullopt;
       if (!carried.empty() &&
           (!latest || !carriedBefore(sync, *latest, carried)))
