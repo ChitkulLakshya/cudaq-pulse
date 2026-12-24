@@ -3723,7 +3723,8 @@ private:
         continue;
       work.pop_back();
       std::optional<Time> time = findFree(value);
-      free.try_emplace(value, std::move(time));
+      if (free.try_emplace(value, std::move(time)).second && journal)
+        journal->push_back(value);
     }
     return free.find(tone)->second;
   }
@@ -3869,6 +3870,101 @@ private:
     return true;
   }
 
+  /// A line of a sync that a round of the loop around it is given as the
+  /// round before left it, played on after the sync (not syncedOnly): its
+  /// index among the loop's iteration args, and where it is free before the
+  /// loop, less its delay.
+  struct Carried {
+    mlir::Value line;
+    unsigned index;
+    Time before;
+  };
+
+  /// Whether `sync` meets at `meet`, where its other lines are free, in
+  /// every round of the loop around it, with its `carried` lines too. In
+  /// the first round each such line is free where it is before the loop.
+  /// In a round past the first it is free where the round before left it:
+  /// what the loop's body yields for it, found supposing the sync met at
+  /// `meet` in that round (its results free there, each its own delay
+  /// late). That must be no later than `meet` in the round after
+  /// (leftNoLater). What is
+  /// found under the supposition is kept where it holds, and taken out
+  /// again where it does not: the meeting is then not known, as before.
+  bool carriedBefore(pulse::SyncOp sync, const Time &meet,
+                     llvm::ArrayRef<Carried> carried) {
+    size_t depth = meet.periods.size();
+    if (depth == 0)
+      return false;
+    Time first = meet;
+    first.periods.back() = 0;
+    for (const Carried &line : carried)
+      if (!notBefore(first, line.before))
+        return false;
+    auto loop = mlir::cast<mlir::scf::ForOp>(sync->getParentOp());
+    std::optional<int64_t> trips = pulse::constantTripCount(loop);
+    // A loop that runs once has no round past its first.
+    if (trips && *trips <= 1)
+      return true;
+    llvm::SmallVector<mlir::Value, 16> found;
+    llvm::SmallVectorImpl<mlir::Value> *outer = journal;
+    journal = &found;
+    for (mlir::Value result : sync.getResults()) {
+      Time at = meet;
+      at.base += outcomes.delayOf(result);
+      if (free.try_emplace(result, std::move(at)).second)
+        found.push_back(result);
+    }
+    // Each round past the first, from the round before: the meeting one
+    // round on, against where the round before left the line.
+    llvm::SmallVector<std::optional<int64_t>, 2> rounds;
+    for (mlir::scf::ForOp around : pulse::enclosingLoops(sync))
+      rounds.push_back(pulse::constantTripCount(around));
+    if (!rounds.empty() && rounds.back())
+      rounds.back() = *rounds.back() - 1;
+    Time next = meet;
+    next.base += meet.periods.back();
+    bool holds = rounds.size() == depth;
+    for (const Carried &line : carried) {
+      if (!holds)
+        break;
+      holds = leftNoLater(loop.getBody()->getTerminator()->getOperand(line.index),
+                          next, rounds, outcomes.delayOf(line.line));
+    }
+    journal = outer;
+    if (holds) {
+      if (outer)
+        outer->append(found.begin(), found.end());
+      return true;
+    }
+    for (mlir::Value value : found)
+      free.erase(value);
+    return false;
+  }
+
+  /// Whether `value`, less `delay`, is free no later than `next` in each
+  /// of `rounds`: where it is free, else, for what a branch gives, what
+  /// each of its arms gives (they may move by other periods).
+  bool leftNoLater(mlir::Value value, const Time &next,
+                   llvm::ArrayRef<std::optional<int64_t>> rounds,
+                   int64_t delay) {
+    size_t depth = next.periods.size();
+    if (std::optional<Time> left = freeAt(value)) {
+      if (left->periods.size() > depth)
+        return false;
+      left->periods.resize(depth, 0);
+      left->base -= delay;
+      return notBeforeIn(next, *left, rounds);
+    }
+    auto branch = value.getDefiningOp<mlir::scf::IfOp>();
+    if (!branch || branch.getElseRegion().empty())
+      return false;
+    unsigned index = mlir::cast<mlir::OpResult>(value).getResultNumber();
+    return leftNoLater(branch.thenYield().getOperand(index), next, rounds,
+                       delay) &&
+           leftNoLater(branch.elseYield().getOperand(index), next, rounds,
+                       delay);
+  }
+
   std::optional<Time> findFree(mlir::Value tone) {
     if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(tone)) {
       auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
@@ -3966,12 +4062,31 @@ private:
       // goes through so, and where it is free before the outermost of
       // them, less its delay; checked once the other lines are known.
       llvm::SmallVector<std::pair<size_t, Time>, 1> synced;
+      llvm::SmallVector<Carried, 1> carried;
       for (auto [at, line] : llvm::enumerate(sync.getLines())) {
         std::optional<Time> time = freeAt(line);
         if (!time) {
           SyncedLoops loops = syncedOnly(sync, static_cast<unsigned>(at));
-          if (loops.empty())
-            return std::nullopt;
+          if (loops.empty()) {
+            // A line a round plays on after the sync, given as the round
+            // before left it: checked under the meeting the other lines
+            // give (carriedBefore).
+            auto argument = mlir::dyn_cast<mlir::BlockArgument>(line);
+            auto loop = argument ? mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+                                       argument.getOwner()->getParentOp())
+                                 : mlir::scf::ForOp();
+            if (!loop || argument.getArgNumber() == 0 ||
+                def->getParentOp() != loop.getOperation())
+              return std::nullopt;
+            unsigned index = argument.getArgNumber() - 1;
+            std::optional<Time> before = freeAt(loop.getInitArgs()[index]);
+            if (!before)
+              return std::nullopt;
+            before->periods.resize(depth, 0);
+            before->base -= outcomes.delayOf(line);
+            carried.push_back({line, index, std::move(*before)});
+            continue;
+          }
           std::optional<Time> before =
               freeAt(loops.back().first.getInitArgs()[loops.back().second]);
           if (!before)
@@ -4003,6 +4118,9 @@ private:
       }
       if (!synced.empty() &&
           (!latest || !syncedBefore(def, *latest, synced)))
+        return std::nullopt;
+      if (!carried.empty() &&
+          (!latest || !carriedBefore(sync, *latest, carried)))
         return std::nullopt;
       if (latest)
         latest->base += outcomes.delayOf(tone);
@@ -4063,6 +4181,9 @@ private:
   Outcomes &outcomes;
   llvm::DenseMap<mlir::Operation *, std::optional<Time>> firsts;
   llvm::DenseMap<mlir::Value, std::optional<Time>> free;
+  /// The values `free` takes in while a meeting is supposed
+  /// (carriedBefore), taken out again if it does not hold.
+  llvm::SmallVectorImpl<mlir::Value> *journal = nullptr;
   llvm::DenseMap<mlir::Value, mlir::Operation *> sources;
   /// chosenBefore's change by value.
   llvm::DenseMap<mlir::Value, mlir::Operation *> chosenAt;
