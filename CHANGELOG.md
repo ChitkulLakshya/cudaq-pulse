@@ -3841,6 +3841,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (`max_volts_per_ns`), its own pulse lengths, idle time and waveform
   memory and timestep (`cycles_per_timestep`) are now entries with their
   line, value, bound, unit and cycle.
+- **A frequency or phase change on a line that enters a kept loop only
+  through a `sync` is made where that line is, as with the loop written
+  out.** When a loop's rounds did nothing with a line but sync it with
+  another (`for _ in range(3): drive(da, ...); sync(da, db)`), a change of
+  that line's tone after the loop or in it was made at cycle 0, where the
+  tone was last free, so the drive after it ran at the new frequency for
+  longer and the kept and written-out programs simulated differently (by
+  0.07 in the density matrix in #1254's example). The change is now made
+  at the end of the last round's sync after the loop, and at the end of
+  each round's sync in it, under every policy, through nested loops that
+  only hand the line on, and beside a line that a measured branch plays on
+  after the sync (#995's example, whose expected failure comes off). A
+  line that is free later before the loop than the first round's sync is
+  left as before (#1254).
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,
   was read kept and at the default `unroll_threshold` with the value it
