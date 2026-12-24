@@ -3739,6 +3739,47 @@ private:
     return loop && !passesThrough(loop, argument.getArgNumber() - 1);
   }
 
+  /// The kept loops a line goes through only to be synced: line `at` of
+  /// `sync` is what a round of the loop around the sync is given, and the
+  /// round does nothing with it but this sync (the body yields the sync's
+  /// result for it); and, outward, each loop whose round does nothing with
+  /// the line but hand it to the loop inside (it enters that loop as the
+  /// round is given it, and the body yields what that loop gives). Each
+  /// loop with the line's index among its iteration args, innermost first;
+  /// none if line `at` is not so given. In a round past the first the line
+  /// is free where the sync met last, before: in the rounds written out,
+  /// no later than where it meets in this round where the rounds of the
+  /// loops inside take no longer than a round outside (syncedBefore).
+  using SyncedLoops = llvm::SmallVector<std::pair<mlir::scf::ForOp, unsigned>, 2>;
+  static SyncedLoops syncedOnly(pulse::SyncOp sync, unsigned at) {
+    SyncedLoops loops;
+    mlir::Value line = sync->getOperand(at);
+    mlir::Value given = sync->getResult(at);
+    for (mlir::Operation *inside = sync;;) {
+      auto argument = mlir::dyn_cast<mlir::BlockArgument>(line);
+      if (!argument || argument.getArgNumber() == 0)
+        break;
+      auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+          argument.getOwner()->getParentOp());
+      if (!loop || inside->getParentOp() != loop.getOperation())
+        break;
+      unsigned index = argument.getArgNumber() - 1;
+      if (loop.getBody()->getTerminator()->getOperand(index) != given)
+        break;
+      // The innermost loop must take the line straight to the sync; an
+      // outer one, straight into the loop inside it.
+      if (inside != sync.getOperation() &&
+          mlir::cast<mlir::scf::ForOp>(inside).getInitArgs()[loops.back().second] !=
+              line)
+        break;
+      loops.emplace_back(loop, index);
+      line = loop.getInitArgs()[index];
+      given = loop.getResult(index);
+      inside = loop;
+    }
+    return loops;
+  }
+
   /// The values findFree(`tone`) asks freeAt for.
   static void readsOf(mlir::Value tone,
                       llvm::SmallVectorImpl<mlir::Value> &reads) {
@@ -3767,10 +3808,65 @@ private:
       reads.push_back(branch.elseYield().getOperand(index));
     } else if (auto sync = mlir::dyn_cast<pulse::SyncOp>(def)) {
       llvm::append_range(reads, sync.getLines());
+      // A line the round only syncs is free in the first round where it
+      // is before the loop.
+      for (unsigned at = 0; at < sync->getNumOperands(); ++at) {
+        SyncedLoops loops = syncedOnly(sync, at);
+        if (!loops.empty())
+          reads.push_back(
+              loops.back().first.getInitArgs()[loops.back().second]);
+      }
     } else if (mlir::isa<simulation::ExpectationOp>(def)) {
       // A statement gives each line back as it came in.
       reads.push_back(def->getOperand(index));
     }
+  }
+
+  /// Whether the sync `op` meets at `meet`, where its other lines are
+  /// free, in every round of the loops around it, its lines the rounds
+  /// only sync (syncedOnly) included: each such line, given as (the loops
+  /// it goes through so, where it is free before them), is free no later
+  /// than `meet`. In the first round of those loops it is free where it is
+  /// before them. In a round past the first of the innermost it is free
+  /// where the sync met in the round before, no later as `meet`'s periods
+  /// are not negative. In the first round of a loop inside, in a round past
+  /// the first of a loop around it, it is free where the sync met in the
+  /// last rounds of the loops inside, the round before: no later where
+  /// those rounds together take no longer than a round outside (a loop
+  /// around that runs once has no such round). Else, as
+  /// for a line not known, the meeting is not known.
+  bool syncedBefore(mlir::Operation *op, const Time &meet,
+                    llvm::ArrayRef<std::pair<size_t, Time>> synced) {
+    if (llvm::any_of(meet.periods, [](int64_t p) { return p < 0; }))
+      return false;
+    llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(op);
+    size_t depth = meet.periods.size();
+    if (loops.size() != depth)
+      return false;
+    for (const auto &[count, before] : synced) {
+      if (count == 0 || count > depth)
+        return false;
+      size_t outermost = depth - count;
+      // The rounds of the loops inside a loop of them, last after first.
+      __int128 inside = 0;
+      for (size_t l = depth; l-- > outermost + 1;) {
+        std::optional<int64_t> trips = pulse::constantTripCount(loops[l]);
+        if (!trips)
+          return false;
+        inside += static_cast<__int128>(std::max<int64_t>(*trips - 1, 0)) *
+                  meet.periods[l];
+        // A loop around that runs once has no round past its first.
+        std::optional<int64_t> around = pulse::constantTripCount(loops[l - 1]);
+        if ((!around || *around > 1) && inside > meet.periods[l - 1])
+          return false;
+      }
+      Time first = meet;
+      for (size_t l = outermost; l < depth; ++l)
+        first.periods[l] = 0;
+      if (!notBefore(first, before))
+        return false;
+    }
+    return true;
   }
 
   std::optional<Time> findFree(mlir::Value tone) {
@@ -3866,10 +3962,25 @@ private:
       // the loops around the sync, where one is, in a function where a
       // change waits for its value.
       llvm::SmallVector<std::optional<int64_t>, 2> trips;
-      for (mlir::Value line : sync.getLines()) {
+      // The lines the rounds only sync (syncedOnly): how many loops each
+      // goes through so, and where it is free before the outermost of
+      // them, less its delay; checked once the other lines are known.
+      llvm::SmallVector<std::pair<size_t, Time>, 1> synced;
+      for (auto [at, line] : llvm::enumerate(sync.getLines())) {
         std::optional<Time> time = freeAt(line);
-        if (!time)
-          return std::nullopt;
+        if (!time) {
+          SyncedLoops loops = syncedOnly(sync, static_cast<unsigned>(at));
+          if (loops.empty())
+            return std::nullopt;
+          std::optional<Time> before =
+              freeAt(loops.back().first.getInitArgs()[loops.back().second]);
+          if (!before)
+            return std::nullopt;
+          before->periods.resize(depth, 0);
+          before->base -= outcomes.delayOf(line);
+          synced.emplace_back(loops.size(), std::move(*before));
+          continue;
+        }
         time->periods.resize(depth, 0);
         time->base -= outcomes.delayOf(line);
         if (latest && latest->periods != time->periods) {
@@ -3890,6 +4001,9 @@ private:
         if (!latest || time->base > latest->base)
           latest = std::move(time);
       }
+      if (!synced.empty() &&
+          (!latest || !syncedBefore(def, *latest, synced)))
+        return std::nullopt;
       if (latest)
         latest->base += outcomes.delayOf(tone);
       return latest;
