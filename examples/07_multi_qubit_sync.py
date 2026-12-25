@@ -110,7 +110,7 @@ def staggered_readout(qudit_0, qudit_1, x_duration, x_sigma, readout_duration, s
     return outcome_0, outcome_1
 
 
-def played(scheduled, kind):
+def spans(scheduled, kind):
     """The (start, end) cycles of the *kind* operations on each line, by line."""
     lines = {}
     for op in scheduled.schedule:
@@ -148,7 +148,7 @@ if __name__ == "__main__":
     scheduled = pulse.compile(sync_after_asymmetric_ops, quantum_system=qs).lower(
         qs.qudits[0], qs.qudits[1], x_duration, x_sigma, long_duration
     )
-    long_line, short_line = played(scheduled, "drive")
+    long_line, short_line = spans(scheduled, "drive")
     print(f"  drives on qudit 0's line: {long_line}")
     print(f"  drives on qudit 1's line: {short_line}")
     assert short_line[0][1] == long_line[0][1], "the shorter drive does not end with the longer one"
@@ -160,8 +160,8 @@ if __name__ == "__main__":
     scheduled = pulse.compile(staggered_readout, quantum_system=qs).lower(
         qs.qudits[0], qs.qudits[1], x_duration, x_sigma, readout_duration, stagger_wait
     )
-    one_pulse, two_pulses = played(scheduled, "drive")
-    (readout_0,), (readout_1,) = played(scheduled, "readout")
+    one_pulse, two_pulses = spans(scheduled, "drive")
+    (readout_0,), (readout_1,) = spans(scheduled, "readout")
     print(f"  drives: {one_pulse} and {two_pulses}")
     print(f"  readouts: {readout_0} and {readout_1}")
     assert one_pulse[-1][1] == two_pulses[-1][1], "the drives before the sync do not end together"
