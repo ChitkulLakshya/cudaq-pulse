@@ -13,6 +13,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`doctor --system` accepts registered quantum system names.** Run
+  `python -m cudaq_pulse.doctor --system transmon_lattice:4` to check a
+  four-qudit lattice without writing a system file. The `--json` report
+  has the same fields for a name and a file.
 - **`QuantumSystem.gate(name)`: a stored gate bound to a Python name.**
   `x = device.gate("x")` returns a handle for the gate, and a kernel
   that calls `x(q, amplitude=a)` runs the definition `x` as
