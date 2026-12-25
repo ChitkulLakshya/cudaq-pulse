@@ -2760,6 +2760,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   relaxed in the window, counted once as before, holds the field of each
   level it passed through until it changed, and that field rings towards
   the next level's. Each point draws the same random numbers as before.
+- **A bad index of a sweep's result names the sweep's shape.** `sweep[5]` of
+  3 members, `sweep[1, 0]` and `sweep["amplitude"]` raised NumPy's
+  `IndexError`, which speaks of axes and `numpy.newaxis`. An index out of
+  range, or too many of them, is now a `pulse.IndexOutOfRangeError` (still
+  an `IndexError`) that says how many members the sweep has or its shape,
+  and an index that is no int or slice, such as a parameter's name, is a
+  `pulse.InvalidTypeError` that says the members are in the order of the
+  swept values. Every index that worked works as before (#1262).
 - **`DispersiveReadout` takes the receiver's `phase_rad` and `delay_ns`.**
   `phase_rad` turns every IQ point; `delay_ns`, the output line's
   electrical delay, starts the signal that late in the window (an
