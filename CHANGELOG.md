@@ -2385,6 +2385,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A coupled quantum system is built without solving its couplings.**
+  `transmon_lattice:1600` took about 2 s to build, most of it the dense
+  eigendecomposition that dresses each qudit's 0-1 frequency. The dressed
+  frequencies are now worked out when first read (a compile, a simulation,
+  `frequencies`, `dressed_frequency_hz`), so building any lattice takes
+  milliseconds, as `atom_array` and `cat_chain` do. Working them out no
+  longer sorts all n² eigenvector weights or keeps an n x n table of them:
+  at 1,600 qudits it takes the eigendecomposition's 0.7 s instead of 3 s.
+  The frequencies and weights are unchanged.
 - **The docs and examples write every program as a kernel.** The four
   calibration-database tutorials, the calibrations guide and the flux CZ
   examples call the device's gates from a `@pulse.kernel` with `call`, and
