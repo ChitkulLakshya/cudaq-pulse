@@ -2385,6 +2385,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Example 22 asserts what it shows of runtime qudits.** Each program drives
+  its own qudit's 0-1 and 1-2 tones to 1 Hz, and one compile serves every
+  qudit; `examples/22_runtime_qudits.py` printed both and checked neither
+  (#1296).
 - **The docs and examples write every program as a kernel.** The four
   calibration-database tutorials, the calibrations guide and the flux CZ
   examples call the device's gates from a `@pulse.kernel` with `call`, and
