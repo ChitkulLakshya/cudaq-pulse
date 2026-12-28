@@ -292,10 +292,10 @@ def _differ(seed: int, count: int) -> list:
     return [key for key in kept if not isinstance(written[key], str) and kept[key] != written[key]]
 
 
-# A program a kept loop still gives other drives than written out: a phase
-# the controller is left to find at run time, where the loop written out
-# knows it (p7_19, a call that drives in a branch). Checked to differ still.
-_STILL_DIFFER = {"p7_19"}
+# The programs a kept loop still gives other drives than written out:
+# none since a retune of a tone a kept loop hands on is made where the
+# loop written out makes it (p7_19, a call that drives in a branch, did).
+_STILL_DIFFER: set[str] = set()
 
 
 @pytest.mark.parametrize("seed", range(8))
@@ -409,7 +409,12 @@ def _export_growth(name: str, rounds: int) -> int:
     scale = 1024 if sys.platform == "darwin" else 1
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // scale
     lowered.export_to_controller(version=2)
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // scale - before
+    growth = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // scale - before
+    from tests.export_v2.plugin import install_child
+
+    if install_child():
+        lowered.export_to_controller(version=2)
+    return growth
 
 
 @pytest.mark.parametrize("name", sorted(_MANY))

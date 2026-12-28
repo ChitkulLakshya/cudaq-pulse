@@ -78,7 +78,7 @@
 # The right export.
 "tests/test_controller.py::test_export_lists_every_timed_operation_with_its_waveform_and_tone" = "the export's events: each timed operation with its waveform and tone"
 "tests/test_controller.py::test_export_marks_the_branch_and_the_measurement_it_depends_on" = "the export's branches and the measurement each depends on"
-"tests/test_controller.py::test_export_names_the_lines_a_sync_joins" = "the export's syncs"
+"tests/test_controller.py::test_a_controller_checks_detectors_and_supports_at_construction" = "a controller refuses invalid detector assignments and non-iterable capabilities"
 "tests/test_controller.py::test_a_detuned_tone_gains_phase_between_its_drives" = "the export's frame phase of a detuned tone"
 "tests/test_controller_structured.py::test_a_loop_body_carries_its_period_and_phase_steps" = "the structured format: a rolled loop's period and phase steps"
 "tests/test_controller_structured.py::test_unrolling_the_structured_export_gives_the_flat_one[branches]" = "the two export formats describe one program: branches"
@@ -142,6 +142,8 @@
 "tests/runtime/test_sweeps.py::test_a_call_without_a_sweep_loads_nothing_of_it" = "a call without a sweep is the call it was"
 
 [level1.tests]
+"tests/test_tutorial_scripts.py::test_the_script_runs[coherence-cat-qubits]" = "fit photon loss and Ramsey contrast in a storage mode"
+"tests/test_tutorial_scripts.py::test_the_script_runs[coherence-neutral-atoms]" = "fit Rydberg decay and Ramsey contrast and check the spin echo"
 "tests/runtime/test_simulate.py::test_levels_that_are_not_ints_are_refused" = "the other refused kinds of levels"
 "tests/runtime/test_simulate.py::test_levels_that_are_ints_are_accepted" = "the other accepted kinds of levels"
 "tests/runtime/test_simulate.py::test_a_levels_key_that_names_no_qudit_of_the_system_is_refused" = "which keys of levels are refused"
@@ -191,6 +193,8 @@
 "tests/kernel/test_ir_golden.py::test_ci_refuses_to_rewrite_the_goldens" = "how the switch that rewrites the goldens behaves, in a child process"
 "tests/kernel/test_ir_golden.py::test_the_goldens_were_not_rewritten" = "how the switch that rewrites the goldens behaves"
 "tests/classical/test_wire_format.py::test_a_native_handler_*" = "builds a handler with a C compiler and loads it"
+"tests/classical/test_wire_format.py::test_wire_codecs_need_a_version_when_list_lengths_come_from_calls" = "a template needs a concrete wire schema"
+"tests/classical/test_wire_format.py::test_request_list_length_must_match_the_schema" = "an error for a request of the wrong length"
 "tests/test_namespace.py::test_viz_loads_on_first_use" = "an import-cost promise, checked in a child process"
 "tests/test_api_docs.py::test_every_public_name_is_documented" = "a new public name without a reference entry is found before merge"
 "tests/test_api_docs.py::test_every_named_member_has_a_docstring" = "a member an API page names without a docstring is found before merge"

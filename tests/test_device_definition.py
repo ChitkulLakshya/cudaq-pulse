@@ -298,6 +298,14 @@ def test_a_file_problem_gives_its_file_line_and_column(tmp_path: Path):
     assert error.location == error.problems[0]
 
 
+def test_a_system_file_with_invalid_utf8(tmp_path: Path):
+    path = tmp_path / "lab.json"
+    path.write_bytes('{\r\n"é'.encode() + b'\xff": 1}')
+    (problem,) = _problems(path).problems
+    assert (problem.file, problem.line, problem.column) == (str(path), 2, 3)
+    assert "UTF-8" in problem.message
+
+
 def test_a_file_that_is_not_json_or_not_an_object(tmp_path: Path):
     path = tmp_path / "lab.json"
     path.write_text('{"name": "transmon_surface17",\n  , }')
@@ -308,6 +316,42 @@ def test_a_file_that_is_not_json_or_not_an_object(tmp_path: Path):
     (problem,) = _problems(path).problems
     assert problem.message == "the file must hold a JSON object, got list"
     assert (problem.line, problem.column) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("empty.json", ""),
+        ("spaces.json", "  \n"),
+    ],
+)
+def test_an_empty_system_file(tmp_path: Path, name, text):
+    path = tmp_path / name
+    path.write_text(text)
+    (problem,) = _problems(path).problems
+    assert problem.message == (
+        "the file is empty; a quantum system file is a JSON object, "
+        'as {"name": "transmon_surface17"}'
+    )
+    assert (problem.file, problem.line, problem.column) == (str(path), 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("system.toml", 'name = "transmon_surface17"\n'),
+        ("system.yaml", "name: transmon_surface17\n"),
+        ("system.yml", "name: transmon_surface17\n"),
+    ],
+)
+def test_a_non_json_system_file(tmp_path: Path, name, text):
+    path = tmp_path / name
+    path.write_text(text)
+    (problem,) = _problems(path).problems
+    assert problem.message == (
+        "not valid JSON: Expecting value; a quantum system file is JSON, whatever its extension"
+    )
+    assert (problem.file, problem.line, problem.column) == (str(path), 1, 1)
 
 
 def test_a_calibration_file_that_is_not_json(tmp_path: Path):

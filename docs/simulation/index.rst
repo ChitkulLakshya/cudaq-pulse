@@ -140,8 +140,12 @@ What the readers cost, and what they refuse:
   more than 4 levels in all adapts it to the state's error: the readers may
   differ from what states simulated one at a time give by about 1e-10.
 - A measurement inside the program is kept unread: they read the run
-  averaged over its outcomes. Each state's simulation follows every path
-  of outcomes, so the cost doubles with each measured round of a loop.
+  averaged over its outcomes. A measurement whose outcome nothing reads
+  acts as a channel (the sum of its projections) in one stretch, and one
+  whose outcome a branch or feedback reads is followed on each outcome
+  until nothing reads it again and the arms join; so a loop of measured
+  reset rounds avoids doubling with each round. Where the arms cannot be
+  shown to join, each path of outcomes is followed as before.
 - Each qudit's output is seen from the tone of the drive line that reaches
   it, as that tone is at the end of the program: the phase the next pulse
   on the tone sees, where ``density_matrix`` is in each qudit's own
@@ -156,7 +160,7 @@ What the readers cost, and what they refuse:
   call shares with every other call, and the call's values), so results
   kept in numbers keep no module each.
 
-:doc:`../targets/transmons/tutorials/coherence` reads the error of a gate
+:doc:`../tutorials/coherence` reads the error of a gate
 on a qubit whose frequency moved; :doc:`../api/simulation` is the reference
 of the readers.
 
@@ -354,7 +358,7 @@ for, as a ``Drift`` does: an idle on a qudit 100 kHz away shows no phase in
 To measure a phase as the tone sees it, turn it onto a population with a
 pulse and read that, or read the result's ``gate_error``, ``leakage``
 and ``pauli_error``, which see one run from the program's tones
-(:doc:`../targets/transmons/tutorials/coherence` shows both).
+(:doc:`../tutorials/coherence` shows both).
 
 ``result.postselect(keep)`` is the result over the branches the test
 ``keep`` accepts, a function of a ``Branch``: its state is their state,
@@ -865,25 +869,36 @@ and then each goes on alone from its own state there, so it branches and
 draws its shots as its own simulation does. Each member's result is its
 simulation alone, to rounding.
 
+A sweep of a wait (a T1, Ramsey or echo experiment) goes together as well,
+though each member's program then has a length of its own. Up to the first
+wait the members are in one state, which evolves once. Each wait takes one
+propagator per length, and the pulses after it step together again, at
+whatever time each member plays them. A register of at most 4 levels keeps
+the propagators of its pulses from call to call, and there a sweep of waits
+alone uses those. Members whose pulses differ in length do not share a
+step, so a sweep of a pulse's length gains less.
+
 On a Linux x86-64 CI runner, a sweep of the kernel above took about a
 third of the time of a loop of ``pulse.simulate`` calls over 41
 amplitudes, and about a sixth of it over 401; 20 members of a Rabi pulse
 on two or three transmons with ``dt_ns=0.05`` took between a third and
 a half of the loop's time at dimensions 4 to 9, and 0.6 of it on three
 qutrits, dimension 27 (``benchmarks/simulation/sweep_batching.py
---registers``). The ratio depends on the machine: on a macOS CI runner
-the registers past 4 levels took about as long as the loop.
+--registers``). On another Linux x86-64 machine, a Ramsey sweep of 20 to
+40 waits on two transmons with ``dt_ns=0.05`` took between a fifth and a
+third of the loop's time (``--registers 2q-wait``). The ratio depends on
+the machine: on a macOS CI runner the registers past 4 levels took about
+as long as the loop.
 
 The members are simulated one by one, with the same
 results, where a simulation already runs its own way: the GPU backend
 (cuDensityMat evolves a batch of states under one operator, and the members'
 coefficients differ), a program that calls classical functions, a readout
 model, a program that takes expectations or holds a coupling line, a model
-simulated by trajectories, members whose values set a length, which
-schedules each member's program on its own, members whose programs hold
-different qudits, and a register of more than 4 levels simulated without
-``dt_ns``, whose steps adapt to each member's own state (with ``dt_ns``
-such members run together, as above).
+simulated by trajectories, members whose programs hold different qudits,
+and a register of more than 4 levels simulated without ``dt_ns``, whose
+steps adapt to each member's own state (with ``dt_ns`` such members run
+together, as above).
 
 How simulation lowers a program
 -------------------------------

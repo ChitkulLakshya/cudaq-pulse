@@ -56,7 +56,16 @@ __all__ = ["Estimate", "EstimateLog", "ParameterStore", "Update"]
 @dataclass(frozen=True)
 class Update:
     """One change of a parameter: its new value, the store's version after
-    it, and the loop iteration that made it."""
+    it, and the loop iteration that made it.
+
+    Example::
+
+        from cudaq_pulse.classical.loop import ParameterStore
+
+        store = ParameterStore(amplitude=0.157)
+        store.set("amplitude", 0.161, iteration=3)
+        print(store.history[-1])  # Update(name='amplitude', value=0.161, version=2, iteration=3)
+    """
 
     name: str
     value: float
@@ -70,6 +79,16 @@ class ParameterStore:
     ``store[name]`` reads one; ``values(*names)`` reads several in order, for
     a kernel's float arguments; ``set`` and ``update`` change them and bump
     ``version``; ``history`` lists every change.
+
+    Example::
+
+        from cudaq_pulse.classical.loop import ParameterStore
+
+        store = ParameterStore(amplitude=0.157, wait_ns=2000.0)
+        print(store["amplitude"], store.values("wait_ns", "amplitude"))  # 0.157 (2000.0, 0.157)
+        store.update({"amplitude": 0.161, "wait_ns": 2500}, iteration=1)
+        print(store)  # ParameterStore({'amplitude': 0.161, 'wait_ns': 2500.0}, version=4)
+        print(len(store.history))  # 4
     """
 
     def __init__(self, values: Mapping[str, float] | None = None, /, **named: float) -> None:
@@ -176,7 +195,16 @@ class ParameterStore:
 
 @dataclass(frozen=True)
 class Estimate:
-    """One estimate of a quantity, with what was true if known."""
+    """One estimate of a quantity, with what was true if known.
+
+    Example::
+
+        from cudaq_pulse.classical.loop import Estimate
+
+        estimate = Estimate(0, "t1_us", 21.3, uncertainty=1.2, truth=20.0)
+        print(estimate.name, estimate.value, estimate.uncertainty)  # t1_us 21.3 1.2
+        print(round(estimate.value - estimate.truth, 3))  # 1.3
+    """
 
     iteration: int
     name: str
@@ -200,7 +228,19 @@ def _number(value: Any, what: str) -> float:
 
 
 class EstimateLog:
-    """Every estimate a loop made, by quantity."""
+    """Every estimate a loop made, by quantity.
+
+    Example::
+
+        from cudaq_pulse.classical.loop import EstimateLog
+
+        log = EstimateLog()
+        for i, value in enumerate([21.3, 19.4, 20.2]):
+            log.record(i, "t1_us", value, truth=20.0)
+        print(log)  # <EstimateLog of 3 estimates of t1_us>
+        print(round(log.tracking_error("t1_us"), 3))  # 0.835
+        print(len(EstimateLog.from_json(log.to_json())))  # 3
+    """
 
     def __init__(self) -> None:
         self.entries: list[Estimate] = []
@@ -256,7 +296,9 @@ class EstimateLog:
     def from_json(cls, text: str) -> EstimateLog:
         """A log of the estimates in *text*, a JSON array as ``to_json`` writes.
         Text that is not such an array, or an estimate with a field missing or
-        one an ``Estimate`` does not have, raises ``InvalidValueError``."""
+        one an ``Estimate`` does not have, raises ``InvalidValueError``.
+        Each entry goes through the same checks and conversions as ``record``.
+        An invalid value raises ``InvalidValueError`` naming the entry."""
         data = json.loads(text)
         if not isinstance(data, list):
             raise InvalidValueError(
@@ -277,7 +319,10 @@ class EstimateLog:
                     f"estimate {index} has fields an Estimate does not have: "
                     + ", ".join(f'"{field}"' for field in extra)
                 )
-            log.entries.append(Estimate(**entry))
+            try:
+                log.record(**entry)
+            except InvalidTypeError as error:
+                raise InvalidValueError(f"estimate {index}: {error}") from None
         return log
 
     def extend(self, entries: Iterable[Estimate]) -> None:

@@ -76,7 +76,8 @@ def load(
 
         q = pulse.quantum_system("transmon_surface17").qudits[0]
         program = excite.lower(q)
-        # The generic module takes q as an argument. The bound call allocates it.
+        # The generic module takes q as an argument, as q is annotated
+        # pulse.Qudit. The bound call allocates it.
         text = program.generic.mlir()
         restored = pulse.load(text, entry="main", qudits=[q])
         print(pulse.simulate(restored).level_population(1))
@@ -315,6 +316,10 @@ def load(
             )
         if not isinstance(entry, str) or not entry:
             raise InvalidTypeError(f"load(entry=) takes the function's name, got {entry!r}")
+        if isinstance(qudits, Qudit):
+            raise InvalidTypeError(
+                "load(qudits=) takes a sequence of qudits, got one Qudit: write qudits=[q]"
+            )
         placed = tuple(qudits)
         for qudit in placed:
             if not isinstance(qudit, Qudit):
@@ -1265,6 +1270,7 @@ def _stated_function(
         # its implementation returns it.
         function.args, function.results = tuple(version.args), tuple(version.results)
         function.base_name = given.name
+        function.uniform = given.uniform
     else:
         function.args = tuple(_stated_type(spelled, name) for spelled in args)
         function.results = tuple(_stated_type(spelled, name) for spelled in results)

@@ -2027,7 +2027,7 @@ def test_phase_changes_held_back_otherwise_from_round_to_round_keep_the_loop_one
 
 
 def test_the_unknown_tone_version_2_refuses_is_the_one_the_native_walk_reports():
-    from cudaq_pulse.controller import _export_structured, _refuse_unknown_tones
+    from cudaq_pulse.controller import _refuse_unknown_tones, _write_structured
 
     # v's phase is changed in an arm of a measured if: unknown until it runs.
     def k(a, b, f: float):
@@ -2042,9 +2042,8 @@ def test_the_unknown_tone_version_2_refuses_is_the_one_the_native_walk_reports()
         drive(da, square(10, 0.05), tone=v)
 
     lowered = _kept_program(k)
-    from cudaq_pulse.classical.wire import _export as emulation
 
-    program, unknown = _export_structured(lowered, None, emulation, lowered._role)
+    program, unknown = _write_structured(lowered)
     (first, _) = _plays(program["events"], [])
     assert first["tones"][0]["phase_rad"] is None
     # For the frequency, then the phase: the capability and the first drive
@@ -2109,9 +2108,9 @@ def _plays(events, out):
 
 def test_a_change_after_the_arms_leaves_its_tone_known():
     # After the if, the arms leave ta at different reaches. The kept loop
-    # changes ta at 0 + 160 i + 40 j: its last set_phase and shift_frequency,
-    # at 600, start after the reach of either arm, so the drive at 665 is
-    # known: set at -1.229, then 65 cycles at 720 kHz.
+    # changes ta where the rounds written out do: its last set_phase and
+    # shift_frequency, at 584, start after the reach of either arm, so the
+    # drive at 665 is known: set at -1.229, then 81 cycles at 720 kHz.
     def k(a, b, f: float):
         da = get_drive_line(a)
         db = get_drive_line(b)
@@ -2147,7 +2146,7 @@ def test_a_change_after_the_arms_leaves_its_tone_known():
     (last,) = [e for e in events if e["kind"] == "drive" and e["line"] == 0][-1:]
     assert last["start_cycles"] == 665
     assert last["frequency_hz"] == pytest.approx(5.00072e9)
-    turned = -1.229 + 2 * math.pi * 720e3 * 65 * 0.5e-9
+    turned = -1.229 + 2 * math.pi * 720e3 * 81 * 0.5e-9
     assert last["phase_rad"] == pytest.approx(turned, abs=1e-9)
 
 
@@ -2301,10 +2300,9 @@ def _accepted_iff_known(kernel, values=(1e5,)):
     full = _kept_program(kernel, values=values)
     # The drive or readout the export refuses is the first the native walk
     # leaves unknown, as lower() reads it.
-    from cudaq_pulse.classical.wire import _export as emulation
-    from cudaq_pulse.controller import _export_structured
+    from cudaq_pulse.controller import _write_structured
 
-    _, unknown = _export_structured(full, None, emulation, full._role)
+    _, unknown = _write_structured(full)
     assert full._concrete().unknown_tone(False) == (unknown or [])
     try:
         lacking = _kept_program(kernel, supports=_NO_TONE_CHANGES, values=values)
@@ -2535,10 +2533,9 @@ def _export_refusal(lowered):
     """What export_to_controller(version=2) of *lowered* says to a
     controller without runtime_frequency and runtime_phase: None where it
     knows every tone."""
-    from cudaq_pulse.classical.wire import _export as emulation
-    from cudaq_pulse.controller import _export_structured, _unknown_tone_texts
+    from cudaq_pulse.controller import _unknown_tone_texts, _write_structured
 
-    _, unknown = _export_structured(lowered, None, emulation, lowered._role)
+    _, unknown = _write_structured(lowered)
     return None if unknown is None else _unknown_tone_texts(unknown, (), False)
 
 
@@ -2740,7 +2737,7 @@ def test_the_export_walks_alike_whether_or_not_a_check_walked_first(write_out_li
     # alone. At 5000 rounds the walk again writes the outer loop out.
     default = write_out_limit()
     turned_away = 0
-    for seed in (1775, 5769):
+    for seed in (1775, 3756, 5769):
         write_out_limit(default)
         lowered = _kept_program(_with_outer_rounds(seed, 5000))
         walked_again = lowered._concrete().rolled_again(False)
@@ -3481,6 +3478,59 @@ def test_a_missing_qudit_key_is_not_reported_again_for_its_lines():
 
 
 @pytest.mark.level1
+@pytest.mark.parametrize(
+    ("qudit", "path"),
+    [
+        ({}, "qudits[0].index"),
+        ({"indexx": 0}, "qudits[0].indexx"),
+        (None, "qudits[0]"),
+    ],
+)
+def test_a_qudit_without_an_index_is_not_reported_again_where_it_is_named(qudit, path):
+    data = _coupled_key_example()
+    data["control_system"] = ControlSystem(controllers=[Controller(drive_lines=[0, 1])]).as_dict()
+    pulse.QuantumSystem.from_dict(data)
+    del data["qudits"][0]["index"]
+    data["qudits"][0] = qudit if qudit is None else data["qudits"][0] | qudit
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == [path]
+
+
+class _SelfIndex(int):
+    """An int subclass whose ``__index__`` gives itself, not a plain int."""
+
+    def __index__(self) -> _SelfIndex:
+        return self
+
+
+@pytest.mark.level1
+def test_every_qudit_index_answers_an_int_subclass_at_once():
+    from cudaq_pulse._system import _EVERY_INDEX
+
+    # range(2**63) compared a subclass with each index in turn: 2**62 steps.
+    assert _SelfIndex(2**62) not in _EVERY_INDEX
+    assert _SelfIndex(0) not in _EVERY_INDEX
+    assert [i in _EVERY_INDEX for i in (0, 7, 2**62, 2**63)] == [True] * 4
+    assert [v in _EVERY_INDEX for v in (-1, True, 0.0, "0", None)] == [False] * 5
+
+
+@pytest.mark.level1
+def test_a_layout_carrier_of_an_int_subclass_does_not_stall_a_qudit_without_an_index():
+    data = _coupled_key_example()
+    data["control_system"] = ControlSystem(controllers=[Controller(drive_lines=[0, 1])]).as_dict()
+    del data["qudits"][0]["index"]
+    data["layout"] = [_SelfIndex(2**62), 1]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].index"]
+
+
+@pytest.mark.level1
 def test_a_coupling_of_a_qudit_the_file_never_declares_is_still_reported():
     data = _coupled_key_example()
     del data["qudits"][0]["t1_us"]
@@ -3792,12 +3842,13 @@ def test_a_description_notes_a_model_that_is_no_string_once(tmp_path):
     ]
 
 
-def test_each_unknown_capability_of_a_description_is_at_its_own_line(tmp_path):
+@pytest.mark.parametrize("key", ["supports", '"supports"', "'supports'"])
+def test_each_unknown_capability_of_a_description_is_at_its_own_line(tmp_path, key):
     path = tmp_path / "box.toml"
     path.write_text(
         'model = "lab.box"\n'
         'version = "2"\n'
-        "supports = [\n"
+        f"{key} = [\n"
         '    "play",\n'
         '    # not "loop" here\n'
         '    "loops",\n'
@@ -4017,11 +4068,42 @@ def test_a_system_file_from_another_description_version_is_noticed_once():
 # ── doctor --system ──────────────────────────────────────────────────────────
 
 
-def _doctor(path, *flags):
+def _doctor(spec, *flags):
     from cudaq_pulse.doctor import main
 
     out = io.StringIO()
-    return main(["--system", str(path), *flags], out=out), out.getvalue()
+    return main(["--system", str(spec), *flags], out=out), out.getvalue()
+
+
+def test_doctor_checks_a_registered_system_like_a_file(tmp_path):
+    name = "transmon_lattice:4"
+    code, text = _doctor(name)
+    assert code == 0, text
+    assert f"{name}: ok, quantum system {name} with 4 qudits" in text
+
+    path = tmp_path / "system"
+    path.write_text(json.dumps({"name": name}))
+    code, text = _doctor(path, "--json")
+    assert code == 0, text
+    file_report = json.loads(text)
+    code, text = _doctor(name, "--json")
+    assert code == 0, text
+    assert json.loads(text) == {**file_report, "file": name}
+
+
+def test_doctor_reports_an_unknown_system_name():
+    code, text = _doctor("no_such_name")
+    assert code == 1
+    assert "no registered quantum system 'no_such_name'" in text
+    assert "the registered names are" in text
+
+
+def test_doctor_reports_a_missing_system_argument_as_json():
+    code, text = _doctor("transmon_lattice", "--json")
+    assert code == 1
+    report = json.loads(text)
+    assert report["ok"] is False and report["quantum_system"] is None
+    assert "needs a qudit count" in report["problems"][0]["message"]
 
 
 def test_doctor_checks_a_system_file(tmp_path):

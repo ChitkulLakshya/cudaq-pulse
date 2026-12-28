@@ -260,8 +260,15 @@ def _passes(passes: Sequence[str]) -> tuple[Pass, ...]:
         raise InvalidValueError(
             f"passes must be a sequence of pass names, not the string {passes!r}"
         )
+    try:
+        given = iter(passes)
+    except TypeError:
+        raise InvalidTypeError(
+            f"compile(passes=) takes a sequence of pass names, got {type(passes).__name__} "
+            f"{passes!r}; use passes=() for no passes"
+        ) from None
     members = []
-    for name in passes:
+    for name in given:
         if not isinstance(name, str):
             raise InvalidTypeError(
                 f"compile(passes=) takes pass names as str or Pass, got {type(name).__name__} "
@@ -922,7 +929,7 @@ def _bind_count_error(
     try:
         count = len(values)
     except TypeError:
-        return _not_values_error(values)
+        return _not_values_error(parameters, values)
     got = f"{count} value" if count == 1 else f"{count} values"
     if not parameters:
         return InvalidTypeError(
@@ -941,7 +948,14 @@ def _bind_count_error(
 
 
 # The error for ``bind(values)`` with *values* that are not a list of values.
-def _not_values_error(values: Any) -> InvalidTypeError:
+def _not_values_error(parameters: tuple[str, ...], values: Any) -> InvalidTypeError:
+    if parameters and isinstance(values, Mapping):
+        example = ", ".join(f"{name!r}: ..." for name in parameters)
+        return InvalidTypeError(
+            f"bind() takes a list or tuple of values, one per float parameter {parameters}, "
+            f"got {type(values).__name__}; to give values by name, "
+            f"call rebind({{{example}}}) on the program"
+        )
     return InvalidTypeError(
         "bind() takes a list or tuple of values, one per float parameter, "
         f"got {type(values).__name__}"
@@ -955,9 +969,14 @@ _VALUES_TYPES: set[type] = {list, tuple}
 
 # Add the type of *values* to _VALUES_TYPES, or raise for a mapping, a str or a
 # bytes, whose keys, characters or bytes bind() would take as the values.
-def _values_type(values: Any) -> None:
+def _values_type(module: ScheduledKernel, values: Any) -> None:
     if isinstance(values, (Mapping, str, bytes)):
-        raise _not_values_error(values)
+        # A call has no parameters left: the module it was made from names them.
+        # rebind() does not take a program with list or qudit parameters yet,
+        # so only a module without them is pointed to it.
+        while module._generic is not None:
+            module = module._generic
+        raise _not_values_error(module.parameters if module._role is None else (), values)
     _VALUES_TYPES.add(values.__class__)
 
 
@@ -1176,7 +1195,7 @@ class ScheduledKernel:
         parameters left: binding no values returns that call, and binding any
         is an ``InvalidTypeError``."""
         if values.__class__ not in _VALUES_TYPES:
-            _values_type(values)
+            _values_type(self, values)
         try:
             arity = self._arity
             arguments = tuple(values)
@@ -1572,6 +1591,29 @@ class ScheduledKernel:
         """The segments of the program, separated by variable and blocking waits.
 
         A program without such waits has one segment.
+
+        Example::
+
+            import cudaq_pulse as pulse
+
+            qs = pulse.quantum_system("transmon_surface17")
+
+            @pulse.kernel
+            def pair(a: pulse.Qudit, b: pulse.Qudit):
+                d_a = get_drive_line(a)
+                d_b = get_drive_line(b)
+                drive(d_a, square(80 * pulse.ns, 0.3))
+                wait(d_b, 80 * pulse.ns)
+                sync(d_a, d_b)
+                readout(get_readout_line(a), square(40 * pulse.ns, 0.1))
+
+            program = pair.lower(qs.qudits[0], qs.qudits[1])
+            (segment,) = program.segments()
+            print(segment.index, segment.opened_by, segment.start_cycles, segment.max_shift_cycles)
+
+        prints::
+
+            0 start 0 0
         """
         try:
             return self._segments()[0]
@@ -1641,7 +1683,44 @@ class ScheduledKernel:
         """The idle windows of a program lowered by ``compiled.replace_idle(rule)``:
         each stretch of at least the rule's threshold in which a qudit idles,
         with what was done there (see ``IdleWindow``). ``None`` for a program
-        whose idle windows were not replaced."""
+        whose idle windows were not replaced.
+
+        Example::
+
+            import cudaq_pulse as pulse
+
+            qs = pulse.quantum_system("transmon_surface17")
+
+            @pulse.kernel
+            def echo(qudit, window):
+                d = get_drive_line(qudit)
+                drive(d, d.get_calibration(pulse.gates.X))
+                drive(d, d.get_calibration(pulse.gates.X))
+
+            @pulse.kernel
+            def pair(a, b):
+                d_a = get_drive_line(a)
+                d_b = get_drive_line(b)
+                drive(d_b, square(40 * pulse.ns, 0.2))
+                sync(d_a, d_b)
+                drive(d_a, square(400 * pulse.ns, 0.3))
+                sync(d_a, d_b)
+                drive(d_b, square(40 * pulse.ns, 0.2))
+
+            rule = pulse.IdleReplacement(echo, threshold=200 * pulse.ns)
+            program = pulse.compile(pair).replace_idle(rule).lower(qs.qudits[0], qs.qudits[1])
+            print(program.idle_windows)
+            window = program.idle_windows[0]
+            print(window.qudit, window.start, window.cycles, window.result)
+            print(pair.lower(qs.qudits[0], qs.qudits[1]).idle_windows)
+
+        prints::
+
+            qudit  start  end  cycles  rounds  before                       result
+                1     80  880     800       1  sync() at line 18 of pair()  filled by echo()
+            1 80 800 filled by echo()
+            None
+        """
         return getattr(self.metrics, "idle_windows", None)
 
     @property
@@ -1656,7 +1735,32 @@ class ScheduledKernel:
         ``duration`` is; a module without those values has its waits at
         their lowest lengths, and none of its rows is exact.
         ``UnsupportedError`` for a module that is not scheduled without its
-        float values."""
+        float values.
+
+        Example::
+
+            import cudaq_pulse as pulse
+
+            qs = pulse.quantum_system("transmon_surface17")
+
+            @pulse.kernel
+            def pair(a: pulse.Qudit, b: pulse.Qudit):
+                d_a = get_drive_line(a)
+                d_b = get_drive_line(b)
+                drive(d_a, square(80 * pulse.ns, 0.3))
+                wait(d_b, 80 * pulse.ns)
+                sync(d_a, d_b)
+                readout(get_readout_line(a), square(40 * pulse.ns, 0.1))
+
+            program = pair.lower(qs.qudits[0], qs.qudits[1])
+            print(program.exposure)
+
+        prints::
+
+            qudit  loop  rounds  cycles  drive  readout  idle  idle %  exact     decay  dephasing
+                0     -       1     160    160       80     0     0.0    yes  0.00e+00   0.00e+00
+                1     -       1     160      0        0   160   100.0    yes  2.42e-03   2.35e-03
+        """
         from ._exposure import report
 
         return report(self)
@@ -1677,7 +1781,33 @@ class ScheduledKernel:
         schedule keeps for each classical function's answers, and
         ``latest_end_cycles`` the latest the program can end. ``loops`` has
         one ``LoopTiming`` per loop kept as a loop: its trips, the most cycles
-        one round holds a line, and the period it states."""
+        one round holds a line, and the period it states.
+
+        Example::
+
+            import cudaq_pulse as pulse
+
+            qs = pulse.quantum_system("transmon_surface17")
+
+            @pulse.kernel
+            def repeated(a: pulse.Qudit):
+                d = get_drive_line(a)
+                for _ in range(1000):
+                    drive(d, square(80 * pulse.ns, 0.3))
+                    wait(d, 20 * pulse.ns)
+
+            timing = repeated.lower(qs.qudits[0]).timing
+            print(timing)
+            print(timing.latest_end_cycles, len(timing.breaks))
+            (loop,) = timing.loops
+            print(loop.trips, loop.held_cycles, loop.period_cycles)
+
+        prints::
+
+            exact: no point where timing can move
+            200000 0
+            1000 200 None
+        """
         from ._timing import report
 
         return report(self)

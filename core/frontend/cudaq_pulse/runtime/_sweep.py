@@ -25,12 +25,20 @@ stacked, one RK4 step for all of them. ``SweepResult`` holds each member's
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+import re
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .._errors import InvalidTypeError, InvalidValueError, _hide
+from .._errors import (
+    IndexOutOfRangeError,
+    InvalidTypeError,
+    InvalidValueError,
+    PulseError,
+    _count,
+    _hide,
+)
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -257,11 +265,46 @@ def _stacked(values: list[Any], shape: tuple[int, ...]) -> Any:
     if arrays and all(
         a.dtype != object and a.shape == arrays[0].shape and a.dtype.kind in "biufc" for a in arrays
     ):
-        return np.stack(arrays).reshape(*shape, *arrays[0].shape)
+        return np.stack(arrays).reshape((*shape, *arrays[0].shape))
     out = np.empty(len(values), dtype=object)
     for k, v in enumerate(values):
         out[k] = v
     return out.reshape(shape)
+
+
+# The error for *index*, which NumPy refused with *refused* for a sweep of
+# *shape*.
+def _bad_index(index: Any, shape: tuple[int, ...], refused: IndexError) -> PulseError:
+    for part in index if isinstance(index, tuple) else (index,):
+        if part is None or part is Ellipsis or isinstance(part, slice):
+            continue
+        if np.size(part) and np.asarray(part).dtype.kind not in "biu":
+            wrong = part
+            if isinstance(part, Sequence) and not isinstance(part, str):
+                wrong = next((i for i in part if not hasattr(i, "__index__")), part)
+            return InvalidTypeError(
+                "a sweep is indexed by an int, a slice or a tuple of them, got "
+                f"{type(wrong).__name__}: its members, of shape {shape}, are in the order of "
+                "the swept values"
+            )
+    said = str(refused)
+    if found := re.match(r"too many indices.* but (\d+) were indexed", said):
+        takes = "1 index" if len(shape) == 1 else f"{len(shape)} indices"
+        return IndexOutOfRangeError(
+            f"the sweep has shape {shape}: it takes {takes}, got {found[1]}"
+        )
+    if found := re.match(r"index (-?\d+) is out of bounds for axis (\d+)", said):
+        axis = int(found[2])
+        n = shape[axis]
+        indexed = f"indexed 0 to {n - 1} (or -{n} to -1)" if n else "with no members"
+        if len(shape) > 1:
+            return IndexOutOfRangeError(
+                f"sweep index {found[1]} is out of range on axis {axis}: the sweep has shape "
+                f"{shape}, that axis {indexed}"
+            )
+        has = f"{_count(n, 'member')}, {indexed}" if n else "no members"
+        return IndexOutOfRangeError(f"sweep index {found[1]} is out of range: the sweep has {has}")
+    return IndexOutOfRangeError(f"the sweep has shape {shape}: {said}")
 
 
 class SweepResult:
@@ -304,21 +347,21 @@ class SweepResult:
         sweep[16].level_population(1)  # member 16 alone: amplitude 0.16
     """
 
-    __slots__ = ("_members", "shape")
+    __slots__ = ("_indices", "_members", "shape")
 
     shape: tuple[int, ...]
 
     def __init__(self, members: list[SimulationResult], shape: tuple[int, ...]) -> None:
-        held = np.empty(len(members), dtype=object)
-        for k, member in enumerate(members):
-            held[k] = member
-        self._members = held.reshape(shape)
+        # A member's callback can refer back to the sweep through its globals.
+        # An object array hides that cycle from Python's garbage collector.
+        self._members = tuple(members)
+        self._indices = np.arange(len(members)).reshape(shape)
         self.shape = tuple(shape)
 
     @property
     def size(self) -> int:
         """The number of members."""
-        return int(self._members.size)
+        return len(self._members)
 
     @property
     def ndim(self) -> int:
@@ -333,25 +376,26 @@ class SweepResult:
             yield self[k]
 
     def __getitem__(self, index: Any) -> Any:
-        found = self._members[index]
+        try:
+            found = self._indices[index]
+        except IndexError as refused:
+            raise _bad_index(index, self.shape, refused) from None
         if isinstance(found, np.ndarray):
-            return SweepResult(list(found.reshape(-1)), found.shape)
-        return found
+            return SweepResult([self._members[k] for k in found.flat], found.shape)
+        return self._members[found]
 
     def _each(self, read: Callable[[SimulationResult], Any]) -> Any:
-        return _stacked([read(m) for m in self._members.reshape(-1)], self.shape)
+        return _stacked([read(m) for m in self._members], self.shape)
 
     @property
     def qudits(self) -> tuple[int, ...]:
         """The qudits every member models (``SimulationResult.qudits``)."""
-        first: tuple[int, ...] = self._members.reshape(-1)[0].qudits
-        return first
+        return self._members[0].qudits
 
     @property
     def dims(self) -> tuple[int, ...]:
         """The levels of each qudit, in every member (``SimulationResult.dims``)."""
-        first: tuple[int, ...] = self._members.reshape(-1)[0].dims
-        return first
+        return self._members[0].dims
 
     @property
     def density_matrix(self) -> npt.NDArray[np.complex128]:
@@ -393,7 +437,7 @@ class SweepResult:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
-        members = self._members.reshape(-1)
+        members = self._members
         try:
             first = getattr(members[0], name)
         except AttributeError as error:
@@ -418,7 +462,7 @@ class SweepResult:
         return sorted(set(super().__dir__()) | {n for n in dir(SimulationResult) if n[0] != "_"})
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return SweepResult, (list(self._members.reshape(-1)), self.shape)
+        return SweepResult, (list(self._members), self.shape)
 
     def __repr__(self) -> str:
         return (

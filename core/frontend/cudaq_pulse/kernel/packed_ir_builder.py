@@ -98,6 +98,9 @@ _WF_DERIVATIVE = 55
 # 59, a call of a definition of the quantum system by name:
 # kernel/_definition_calls.py.
 # 60 and 61, ceil and max of floats: kernel/_rounding.py.
+# pulse.is_set of a measurement: [result, measurement]. A condition on two
+# measurement results compares two of these (kernel/_classical.py).
+_IS_SET = 62
 _LATENCY_MODE = {"bounded": 0, "timeout": 1, "blocking": 2}
 # "and" and "or" take two i1 values only (compare_bits).
 _COMPARE = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5, "and": 6, "or": 7}
@@ -299,8 +302,8 @@ def _number(value: Any) -> float:
     return float(value)
 
 
-# *sample*, a ``custom_samples()`` value without ``__float__``, as
-# complex() reads it; a string, which complex() would parse, is an error.
+# *sample*, a ``custom_samples()`` value that is not a float, as complex()
+# reads it; a string, which complex() would parse, is an error.
 def _sample_number(sample: Any) -> complex:
     if not isinstance(sample, (str, bytes, bytearray)):
         try:
@@ -1249,6 +1252,13 @@ class PackedIRBuilder:
         """The id of an i1 that is *value*."""
         return self.classical_compare("==" if value else "!=", 0, 0)
 
+    def is_set(self, measurement: int) -> int:
+        """Record ``pulse.is_set`` of a measurement; returns the i1 id."""
+        result = self._next_id
+        self._next_id += 1
+        self._record(_IS_SET, [result, measurement])
+        return result
+
     def mark(self) -> int:
         return self._cur
 
@@ -1685,9 +1695,11 @@ class PackedIRBuilder:
         encoded: list[int] = []
         for sample in sample_values:
             try:
-                value: complex = sample.__float__()
-            except (AttributeError, TypeError, ValueError):
-                value = _sample_number(sample)
+                # Only a float is read here; anything else, a NumPy complex
+                # included, goes through complex(), so no imaginary part is lost.
+                value: complex = (
+                    sample.__float__() if isinstance(sample, float) else _sample_number(sample)
+                )
             except OverflowError as e:
                 raise _not_finite("custom_samples() samples", sample) from e
             if value.imag != 0.0:

@@ -208,8 +208,11 @@ the offending value and a fix; for a file, the line and column too:
      lab.json:4:22: measurement_run: 'x' is given without a calibration; add "calibration", a shipped name or a file path, or remove "measurement_run"
 
 ``python -m cudaq_pulse.doctor --system lab.json`` runs the same checks
-without a script, one problem per line; ``--json`` prints them as JSON, and
-it exits 1 when the file has a problem.
+without a script. Like ``--quantum-system``, ``--system`` also accepts a
+registered name with its argument, for example
+``python -m cudaq_pulse.doctor --system transmon_lattice:4``.
+The doctor prints one problem per line and exits 1 if it finds any.
+With ``--json``, the report's ``file`` field holds the name or path you gave.
 
 Stating decay per transition
 ----------------------------
@@ -448,7 +451,7 @@ line, an offset from the idle point.
            Coupling((1, 2), 4.0e6, control=Table((0.0, 0.2), (4.0e6, 2.4e7))),
        ],
    )
-   assert qs.physical_qudits[1].tuning is transmon
+   assert qs.physical_qudits[1].tuning == transmon
    control = qs.coupling(qs.qudits[1], qs.qudits[2]).control
    assert control is not None
    control(0.1)                              # 1.4e7 Hz, linear between

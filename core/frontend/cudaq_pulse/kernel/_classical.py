@@ -13,6 +13,7 @@ classical call or branches on an answer.
 from __future__ import annotations
 
 import numbers
+import re
 import sys
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
@@ -309,7 +310,11 @@ def _submit_template(
             else:
                 operands.extend(_numbers(builder, value, kind, template, position))
         else:
-            if value.__class__ is not list and value.__class__ is not tuple:
+            if (
+                value.__class__ is not list
+                and value.__class__ is not tuple
+                and not isinstance(value, (list, tuple))  # pulse.Bits([m0, m1])
+            ):
                 _not_a_list(template, position, value)
             if not value:
                 raise CompilationError(
@@ -399,8 +404,12 @@ def _not_a_list(template: ClassicalFunction[..., Any], position: int, value: Any
     if _is_readout(value):
         holds = _HOLDS.get(plan, "a list of outcomes or numbers")
         raise _one_readout(template, position, kind, holds, value)
+    from ._conditions import got
+
+    # A set, a dict or an array prints the measurements it holds itself.
+    shown = re.sub(r"%v\d+:measurement\b", "measurement", got(value))
     raise CompilationError(
-        f"{template.name}.submit(): {parameter!r} is {kind}; pass a list, got {value!r}",
+        f"{template.name}.submit(): {parameter!r} is {kind}; pass a list, got {shown}",
         code="wrong_argument",
     )
 
@@ -491,6 +500,9 @@ def condition(builder: Any, value: Any) -> IRValue:
         from ._conditions import is_condition, measured, measurement_error
 
         lhs, rhs, op = value.lhs, value.rhs, value.op
+        bits = _result_bits(builder, lhs, rhs, op)
+        if bits is not None:
+            return bits
         if measured(value):
             raise measurement_error(lhs, op, rhs)
         if op == "and" or op == "or":
@@ -572,6 +584,21 @@ def condition(builder: Any, value: Any) -> IRValue:
         bit = value.value.vid
         return IRValue(builder.compare_bits("==", bit, builder.bit_constant(False)), "i1")
     raise CompilationError(f"cannot branch on {value!r}", code="runtime_value")
+
+
+def _result_bits(builder: Any, lhs: Any, rhs: Any, op: str) -> IRValue | None:
+    """``lhs op rhs`` of two measurement results as one ``i1``: each one's
+    ``pulse.is_set`` bit, compared as *op* says (``^`` and ``!=`` differ,
+    ``==`` agrees), so that the branch tests both results once. None unless
+    both are results and *op* compares them."""
+    from ._conditions import is_result
+
+    if op not in ("==", "!=") or not (is_result(lhs) and is_result(rhs)):
+        return None
+    return IRValue(
+        builder.compare_bits(op, builder.is_set(lhs.vid), builder.is_set(rhs.vid)),
+        "i1",
+    )
 
 
 def _is_logic(value: Any) -> bool:

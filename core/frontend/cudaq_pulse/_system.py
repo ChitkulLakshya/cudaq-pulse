@@ -29,7 +29,7 @@ import numbers
 import os
 import re
 import warnings
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, field, fields
 from functools import partial
@@ -3389,8 +3389,8 @@ class ControlSystem:
                     # A tone's frequency, its phase or both known only while
                     # the QPU runs. Without a call's values, it may be a
                     # parameter's.
-                    for field, capability in _RUNTIME_TONE:
-                        if event[field] is not None:
+                    for tone_field, capability in _RUNTIME_TONE:
+                        if event[tone_field] is not None:
                             continue
                         if unresolved is None:
                             need(index, capability, event)
@@ -3679,19 +3679,29 @@ def _placement(system: ControlSystem) -> dict[int, dict[int, int]]:
     return found
 
 
-def _wiring_problems(system: ControlSystem, target: _Description) -> list[Problem]:
-    """The lines and detectors of *system* that name carriers *target* lacks."""
+def _wiring_problems(
+    system: ControlSystem | None,
+    target: _Description,
+    partial: Sequence[Controller | None] = (),
+) -> list[Problem]:
+    """Lines and detectors that name carriers *target* lacks. If *system*
+    could not be built, check the surviving controllers in *partial* at
+    their original positions."""
     carriers = set(target.qudits)
     problems: list[Problem] = []
-    # Whether some line reaches a qudit not in it (each (role, qudit) a line reaches).
-    stray = not carriers.issuperset(map(_DELAY, system._line_owners))
-    for index, controller in enumerate(system.controllers):
+    controllers = partial if system is None else system.controllers
+    # The complete system has a ready index of the carriers its lines reach.
+    stray = system is None or not carriers.issuperset(map(_DELAY, system._line_owners))
+    shared = system is None or system._shares
+    for index, controller in enumerate(controllers):
+        if controller is None:
+            continue
         path = f"control_system.controllers[{index}]"
-        if stray and system._shares:
+        if stray and shared:
             from ._shared_lines import wiring_problems
 
             problems.extend(wiring_problems(controller, path, carriers))
-        for role in ("drive_lines", "readout_lines") if stray and not system._shares else ():
+        for role in ("drive_lines", "readout_lines") if stray and not shared else ():
             for position, carrier in enumerate(map(_QUDIT, getattr(controller, role))):
                 if carrier not in carriers:
                     problems.append(
@@ -3712,7 +3722,7 @@ def _wiring_problems(system: ControlSystem, target: _Description) -> list[Proble
                         fix=f"it has qudits {_ranges(sorted(carriers))}",
                     )
                 )
-    if any(map(_COUPLING_LINES, system.controllers)):
+    if system is not None and any(map(_COUPLING_LINES, system.controllers)):
         from ._coupling_lines import wiring_problems as coupling_problems
 
         problems.extend(coupling_problems(system, target))
@@ -3780,7 +3790,9 @@ def _toml_path_line(text: str, path: str, given: Mapping[str, Any]) -> int | Non
     items = given.get(key)
     index = rest.partition("]")[0]
     if index.isdigit() and isinstance(items, list) and all(isinstance(i, str) for i in items):
-        start = re.search(rf"^[ \t]*{re.escape(key)}[ \t]*=[ \t]*\[", text, re.MULTILINE)
+        start = re.search(
+            rf"""^[ \t]*["']?{re.escape(key)}["']?[ \t]*=[ \t]*\[""", text, re.MULTILINE
+        )
         if start is not None:
             count = int(index)
             for token in _TOML_ITEM.finditer(text, start.end()):
@@ -4360,11 +4372,11 @@ def _config_systems(
     source: str,
     problems: list[Problem],
     described: _Description | None = None,
-) -> tuple[_Description | None, ControlSystem | None, set[int]]:
+) -> tuple[_Description | None, ControlSystem | None, Container[int]]:
     """The quantum and control systems of a quantum system config that is a system
     file, builds its quantum system or gives a control system, each ``None``
     with *problems* noted; *described* is one ``pulse.quantum_system`` built.
-    Also returns the indices of qudits rejected for invalid keys."""
+    Also returns the indices of qudits left out for a problem of their own."""
     from ._device import _target
 
     problems.extend(_check_format(config))
@@ -4379,8 +4391,9 @@ def _config_systems(
     else:
         target = _target(config.get("name"), problems)
     control = config.get("control_system")
+    partial: Sequence[Controller | None] = ()
     if isinstance(control, Mapping):
-        control = reader.control_system(control, "control_system")
+        control, partial = reader.control_system(control, "control_system")
     elif control is not None and not isinstance(control, ControlSystem):
         problems.append(
             Problem(
@@ -4391,14 +4404,16 @@ def _config_systems(
         )
         control = None
     problems.extend(reader.problems)
-    if control is not None and target is not None:
+    if target is not None and (control is not None or partial):
         # A line or detector of a qudit the reader left out for a problem of
         # its own is not a second problem.
         rejected = reader.rejected_qudit_indices
         problems.extend(
             p
-            for p in _wiring_problems(control, target)
-            if not (p.value.__class__ is int and p.value in rejected)
+            for p in _wiring_problems(control, target, partial)
+            if not (
+                p.value.__class__ is int and p.value in rejected and p.value not in target.qudits
+            )
         )
     return target, control, reader.rejected_qudit_indices
 
@@ -4434,13 +4449,27 @@ def _two_level_confusion(
     return given
 
 
+class _EveryIndex:
+    """Holds every qudit index: each int 0 or more. Only an exact ``int``
+    is one, so a subclass of int is answered at once rather than compared
+    with each index in turn."""
+
+    def __contains__(self, value: object) -> bool:
+        return type(value) is int and value >= 0
+
+
+_EVERY_INDEX = _EveryIndex()
+
+
 class _Reader:
     """Builds objects from a system file's data, collecting a ``Problem``
     for everything wrong instead of stopping at the first."""
 
     def __init__(self, file: str | None = None, every_peer_latency: bool = False) -> None:
         self.problems: list[Problem] = []
-        self.rejected_qudit_indices: set[int] = set()
+        # The indices of the qudits left out for a problem of their own: every
+        # index when one is left out for its index, as an entry may mean it.
+        self.rejected_qudit_indices: Container[int] = ()
         self.file = file
         # Whether the file's writer wrote a peer latency of 0 for a
         # controller that stated none (_wrote_every_peer_latency).
@@ -4582,13 +4611,50 @@ class _Reader:
             self.problem(path, str(error))
             return None
 
+    def qudit_index(
+        self, entry: Mapping[str, Any], where: str, positions: Mapping[int, int]
+    ) -> int | None:
+        """The index a qudit's *entry* gives, or ``None`` when it gives none
+        (noted with the entry's missing keys), what is no index, or the index
+        of a qudit before it: *positions* has each one's place in the list."""
+        if "index" not in entry:
+            return None
+        index = entry["index"]
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            self.problem(
+                f"{where}.index",
+                f"{index!r} is not a qudit index, an int 0 or more",
+                value=index,
+                fix="give each qudit its index as an int, 0 or more",
+            )
+            return None
+        if index in positions:
+            self.problem(
+                f"{where}.index",
+                f"{index} is already the index of qudits[{positions[index]}]",
+                value=index,
+                fix="give each qudit an index of its own",
+            )
+            return None
+        return index
+
     def quantum_system(self, system: Mapping[str, Any]) -> _Description | None:
         """The quantum system a system file builds, from its top-level keys."""
-        from .quantum_systems.base import Coupling, PhysicalQudit, ResidualZZ, _Description
+        from .quantum_systems.base import (
+            Coupling,
+            PhysicalQudit,
+            ResidualZZ,
+            _Description,
+            _qudit_value_problems,
+        )
 
         qudits: dict[int, Any] = {}
-        # Each qudit's position in the file's list, by its index.
+        # Each index's position in the file's list: the first qudit's that
+        # gives it.
         positions: dict[int, int] = {}
+        rejected: set[int] = set()
+        # Whether a qudit gives no index of its own.
+        unindexed = False
         given = system.get("qudits")
         if not isinstance(given, Sequence) or isinstance(given, (str, bytes)):
             self.problem("qudits", f"must be a list of qudits, got {type(given).__name__}", given)
@@ -4597,6 +4663,7 @@ class _Reader:
             where = f"qudits[{i}]"
             entry = self.mapping(item, where, _QUDIT_KEYS, coupling_lines=False)
             if entry is None:
+                unindexed = True
                 continue
             unknown = entry.keys() - _QUDIT_KEYS
             required: Mapping[str, str] = _QUDIT_REQUIRED
@@ -4613,26 +4680,23 @@ class _Reader:
                 else value
                 for key, value in entry.items()
             }
+            index = self.qudit_index(entry, where, positions)
+            if index is None:
+                unindexed = True
+            else:
+                positions[index] = i
             if unknown or missing:
-                index = entry.get("index")
-                if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
-                    self.rejected_qudit_indices.add(index)
-                continue
-            index = fields["index"]
-            # A negative int stays on the path main uses, which reports it only
-            # at the qudit; rejecting it here would also flag the layout entry.
-            if isinstance(index, bool) or not isinstance(index, int):
-                self.problem(
-                    f"{where}.index",
-                    f"{index!r} is not a qudit index, an int 0 or more",
-                    value=index,
-                    fix="give each qudit its index as an int, 0 or more",
-                )
+                if index is not None:
+                    rejected.add(index)
                 continue
             qudit = self.build(where, PhysicalQudit, **fields)
-            if qudit is not None:
-                qudits[qudit.index] = qudit
-                positions[qudit.index] = i
+            if qudit is None:
+                continue
+            if index is None:
+                self.problems.extend(_qudit_value_problems(qudit, where))
+            else:
+                qudits[index] = qudit
+        self.rejected_qudit_indices = _EVERY_INDEX if unindexed else rejected
         # The entries read, each with its index in the file.
         entries: dict[str, list[tuple[int, Any]]] = {"couplings": [], "residual_zz": []}
         couplings_data = system.get("couplings", ())
@@ -4733,7 +4797,7 @@ class _Reader:
 
             # An entry that names a qudit left out for a problem of its own
             # is not a second problem: that qudit's is the one.
-            rejected = self.rejected_qudit_indices
+            left_out_indices = self.rejected_qudit_indices
 
             def left_out(problem: Problem) -> bool:
                 kind, _, rest = problem.path.partition("[")
@@ -4742,7 +4806,7 @@ class _Reader:
                     kind in entries
                     and rest.partition("].")[2].startswith("qudits[")
                     and value.__class__ is int
-                    and value in rejected
+                    and value in left_out_indices
                     and value not in qudits
                 )
 
@@ -4881,7 +4945,7 @@ class _Reader:
         if isinstance(levels, Mapping):
             try:
                 levels = {int(q): n for q, n in levels.items()}
-            except ValueError:
+            except (TypeError, ValueError):
                 self.problem(f"{path}.levels", "keys must be qudit indices", levels)
                 return None
         return self.build(path, cls, levels=levels)
@@ -4903,7 +4967,7 @@ class _Reader:
             if isinstance(value, Mapping):
                 try:
                     given[name] = {int(k): v for k, v in value.items()}
-                except ValueError:
+                except (TypeError, ValueError):
                     self.problem(f"{path}.{name}", "is keyed by integers", value)
                     return None
         for name, cls in (("drive_lines", DriveLine), ("readout_lines", ReadoutLine)):
@@ -5009,7 +5073,7 @@ class _Reader:
         if isinstance(returns, Mapping):
             try:
                 given["return_delay_ns"] = {int(k): v for k, v in returns.items()}
-            except ValueError:
+            except (TypeError, ValueError):
                 self.problem(f"{path}.return_delay_ns", "is keyed by qudits", dict(returns))
                 return None
         if "calibrations" in given:
@@ -5018,10 +5082,13 @@ class _Reader:
             )
         return self.build(path, cls, **_infinite_limits(given))
 
-    def control_system(self, data: Any, path: str) -> ControlSystem | None:
+    def control_system(
+        self, data: Any, path: str
+    ) -> tuple[ControlSystem | None, Sequence[Controller | None]]:
+        """The control system, or the controllers that survived an invalid peer."""
         system = self.mapping(data, path, _CONTROL_KEYS)
         if system is None:
-            return None
+            return None, ()
         items_data = system.get("controllers", ())
         if not isinstance(items_data, Sequence) or isinstance(items_data, (str, bytes)):
             self.problem(
@@ -5042,15 +5109,30 @@ class _Reader:
         read = [self.controller(item, f"{path}.controllers[{i}]") for i, item in enumerate(items)]
         controllers = [c for c in read if c is not None]
         if len(controllers) < len(read):
-            return None
+            return None, read
+        links_data = system.get("links", {})
+        if not isinstance(links_data, Mapping):
+            self.problem(
+                f"{path}.links" if path else "links",
+                f"must be a mapping, got {type(links_data).__name__}",
+                links_data,
+            )
+            links_data = {}
         links: dict[str, Link] = {}
-        for name, item in dict(system.get("links", {})).items():
+        for name, item in links_data.items():
             entry = self.mapping(item, f"{path}.links.{name}", _LINK_KEYS)
             if entry is None:
                 continue
             given = dict(entry)
             reached = given.pop("controllers", None)
             if reached is not None:
+                if not isinstance(reached, Sequence) or isinstance(reached, (str, bytes)):
+                    self.problem(
+                        f"{path}.links.{name}.controllers",
+                        f"must be a list of controller indices, got {type(reached).__name__}",
+                        reached,
+                    )
+                    continue
                 picked = []
                 for i, index in enumerate(reached):
                     if isinstance(index, int) and 0 <= index < len(controllers):
@@ -5071,7 +5153,7 @@ class _Reader:
             if unstated:
                 # For the error of a program that needs one of them stated.
                 object.__setattr__(made._machine, "_file_wrote_every_peer_latency", tuple(unstated))
-            return made
+            return made, ()
         except QuantumSystemDefinitionError as error:
             self.problems.extend(
                 Problem(p.message, path=f"{path}.{p.path}", value=p.value, fix=p.fix)
@@ -5079,7 +5161,7 @@ class _Reader:
             )
         except (TypeError, ValueError) as error:
             self.problem(path, str(error))
-        return None
+        return None, ()
 
 
 # The first release whose system files hold a controller's peer latency

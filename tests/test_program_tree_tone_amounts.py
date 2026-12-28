@@ -537,7 +537,7 @@ def test_a_change_after_a_wait_or_a_sync_gives_the_exports_phases(kernel):
     "seed",
     (
         0,
-        pytest.param(6, marks=_AFTER_A_WAIT_OR_SYNC),
+        6,
         pytest.param(11, marks=_AFTER_A_WAIT_OR_SYNC),
         23,
     ),

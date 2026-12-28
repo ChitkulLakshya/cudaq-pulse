@@ -69,18 +69,17 @@ _detuning_hz = st.integers(-5, 5).map(lambda f: f * 1e6)
 
 
 @st.composite
-def programs(draw, frequency_changes: bool = True) -> tuple[tuple[int, ...], tuple]:
+def programs(draw) -> tuple[tuple[int, ...], tuple]:
     """A group of neighbouring qudits and a program on them.
 
     An ``if`` reads the bit of a readout made before it on the same path,
     and syncs that readout's line with every line first. An ``if`` has no
     ``else``, so every event of a schedule is on the path that takes every
     ``if``. Ifs and loops nest at most two deep, and a loop runs 1 to 4
-    rounds. With ``frequency_changes=False`` a tone change only shifts or
-    sets the phase.
+    rounds.
     """
     group = draw(st.sampled_from(GROUPS))
-    changes = ("shift_phase", "set_phase") + (("shift_frequency",) if frequency_changes else ())
+    changes = ("shift_phase", "set_phase", "shift_frequency")
     lines = [f"d{i}" for i in range(len(group))] + [f"r{i}" for i in range(len(group))]
     qudit = st.integers(0, len(group) - 1)
     bits = iter(range(1000))
@@ -228,14 +227,7 @@ def test_the_default_passes_keep_the_simulated_state(drawn):
     )
 
 
-# A frequency change before the first pulse of a round, on a tone the round
-# before played, is made at that pulse in a kept loop and where the tone and
-# its line are free with the loop written out, so unrolling changes the state
-# by up to about 1e-3 (a random example of the nightly profile finds one).
-# Draw frequency changes here again once that is fixed. A line that enters a
-# kept loop only through a sync no longer does this (#995, #1254): see the
-# test below.
-@given(drawn=programs(frequency_changes=False))
+@given(drawn=programs())
 @settings(max_examples=examples(30))
 def test_unrolling_keeps_the_simulated_state(drawn):
     group, program = drawn
