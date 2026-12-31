@@ -33,8 +33,8 @@ const partIds = () => within(screen.getByRole("list", { name: "Parts" })).queryA
 
 it("offers every part kind and records palette additions and field edits as undoable steps", () => {
   render(<ControlComposer workspace={workspace} experiment={null} />);
-  for (const kind of partKinds) expect(screen.getByRole("button", { name: `Add ${kind} part` })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Add DAC part" }));
+  for (const kind of partKinds) expect(screen.getByRole("button", { name: `${kind}, add part` })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "DAC, add part" }));
   expect(history.snapshot().undoLabel).toBe("add DAC dac");
   const rate = screen.getByRole("spinbutton", { name: "Sample rate (GHz)" });
   fireEvent.change(screen.getByRole("spinbutton", { name: "Sample grid" }), { target: { value: "4" } });
@@ -59,7 +59,7 @@ it("removes the selected part with Delete inside the canvas and clears history w
   expect(history.snapshot().undoLabel).toBe("remove sequencer");
   act(() => { history.undo(); });
   expect(partIds()).toContain("sequencerSequencer");
-  fireEvent.click(screen.getByRole("button", { name: "Add Cable part" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cable, add part" }));
   expect(history.snapshot().canUndo).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "New blank composition" }));
   expect(history.snapshot().canUndo).toBe(true);
@@ -68,4 +68,23 @@ it("removes the selected part with Delete inside the canvas and clears history w
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(history.snapshot().canUndo).toBe(false);
   expect(partIds()).toEqual([]);
+});
+
+it("lets narrow screens opt into panning the diagram", () => {
+  const width = window.innerWidth;
+  vi.stubGlobal("innerWidth", 390);
+  try {
+    render(<ControlComposer workspace={workspace} experiment={null} />);
+    const canvas = screen.getByRole("region", { name: "Wiring canvas" });
+    const pan = screen.getByRole("button", { name: "Pan wiring" });
+    expect(pan).toHaveAttribute("aria-pressed", "false");
+    expect(canvas).toHaveClass("control-wiring__canvas--scroll");
+    fireEvent.click(pan);
+    expect(pan).toHaveAttribute("aria-pressed", "true");
+    expect(canvas).toHaveClass("control-wiring__canvas--pan");
+    fireEvent.click(pan);
+    expect(canvas).toHaveClass("control-wiring__canvas--scroll");
+  } finally {
+    vi.stubGlobal("innerWidth", width);
+  }
 });
