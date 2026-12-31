@@ -61,7 +61,7 @@ def _kernels(change: str):
 def _said(lowered) -> list[tuple]:
     """What the controller export says of each drive, readout and tone
     update, in its order: kind, cycle, line, frequency, and phase to nine
-    places. A change a drive plays with is in that drive's frequency and
+    places. A change in effect at a drive is in that drive's frequency and
     phase, so a change made at another cycle shows in the phase."""
     return [
         (
@@ -181,7 +181,7 @@ def test_a_readout_line_synced_into_a_kept_loop_is_retuned_where_it_is(policy):
     np.testing.assert_allclose(_state(kept), _state(written), rtol=0, atol=ATOL)
 
 
-_PLAYED_AFTER_THE_SYNC = """\
+_DRIVEN_AFTER_THE_SYNC = """\
 def program(q0, q1):
     d0 = get_drive_line(q0)
     d1 = get_drive_line(q1)
@@ -199,13 +199,13 @@ def program(q0, q1):
 
 
 @pytest.mark.parametrize("rounds", (1, 2, 4))
-def test_a_line_synced_with_one_played_after_the_sync_is_retuned_where_it_is(rounds):
+def test_a_line_synced_with_one_driven_after_the_sync_is_retuned_where_it_is(rounds):
     """The example tests/test_property_programs.py shrank to (#995), in one
     to four rounds: `d1` enters the loop only through the sync, beside `d0`,
     which a measured branch drives after it, so the round before leaves `d0`
     later in one arm than in the other."""
     scope: dict = {}
-    exec(_PLAYED_AFTER_THE_SYNC.replace("ROUNDS", str(rounds)), {}, scope)
+    exec(_DRIVEN_AFTER_THE_SYNC.replace("ROUNDS", str(rounds)), {}, scope)
     kernel = pulse.kernel(scope["program"])
     qudits = (QS.qudits[0], QS.qudits[10])
     kept = pulse.compile(kernel, unroll_threshold=0).lower(*qudits)

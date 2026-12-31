@@ -229,7 +229,7 @@ def test_the_default_passes_keep_the_simulated_state(drawn):
 
 
 # A frequency change before the first pulse of a round, on a tone the round
-# before played, is made at that pulse in a kept loop and where the tone and
+# before drove, is made at that pulse in a kept loop and where the tone and
 # its line are free with the loop written out, so unrolling changes the state
 # by up to about 1e-3 (a random example of the nightly profile finds one).
 # Draw frequency changes here again once that is fixed. A line that enters a
