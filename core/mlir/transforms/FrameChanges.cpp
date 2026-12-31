@@ -4530,7 +4530,7 @@ private:
   }
 
   /// A line of a sync that a round of the loop around it is given as the
-  /// round before left it, played on after the sync (not syncedOnly): its
+  /// round before left it, driven after the sync (not syncedOnly): its
   /// index among the loop's iteration args, and where it is free before the
   /// loop, less its delay.
   struct Carried {
@@ -4854,7 +4854,7 @@ private:
         if (!time) {
           SyncedLoops loops = syncedOnly(sync, static_cast<unsigned>(at));
           if (loops.empty()) {
-            // A line a round plays on after the sync, given as the round
+            // A line a round drives after the sync, given as the round
             // before left it: checked under the meeting the other lines
             // give (carriedBefore).
             auto argument = mlir::dyn_cast<mlir::BlockArgument>(line);
