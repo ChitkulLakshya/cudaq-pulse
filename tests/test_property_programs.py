@@ -228,13 +228,14 @@ def test_the_default_passes_keep_the_simulated_state(drawn):
     )
 
 
-# A frequency change before the first pulse of a round, on a tone the round
-# before played, is made at that pulse in a kept loop and where the tone and
-# its line are free with the loop written out, so unrolling changes the state
-# by up to about 1e-3 (a random example of the nightly profile finds one).
-# Draw frequency changes here again once that is fixed. A line that enters a
-# kept loop only through a sync no longer does this (#995, #1254): see the
-# test below.
+# Under alap, a frequency change after a sync in a kept loop, where every
+# line of the sync comes from the round before (none has an op in the round
+# before the sync), is made at the round's first pulse in a kept loop and where
+# the sync meets with the loop written out, so unrolling changes the state by
+# up to about 1e-3 (random examples of the nightly profile find one). Draw
+# frequency changes here again once that is fixed. A line that enters a kept
+# loop only through a sync another line of the round reaches first no longer
+# does this (#995, #1254): see the test below.
 @given(drawn=programs(frequency_changes=False))
 @settings(max_examples=examples(30))
 def test_unrolling_keeps_the_simulated_state(drawn):
